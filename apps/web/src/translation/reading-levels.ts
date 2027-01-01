@@ -74,18 +74,38 @@ export function paperExtras(blocks: PDFBlock[]) {
     { first: string; kind: "authors" | "footnotes" | "publication" }
   >();
   // Metric cutoffs such as mAP@0.5 are body text, not email domains.
-  const email = /@\s*[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i;
+  const email = /@\s*[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\s*$/i;
   const title = blocks.findIndex((b) => b.label === "doc_title");
   const start = blocks.findIndex(
     (b) => b.label === "abstract" || b.label === "paragraph_title",
   );
-  const byline =
-    title >= 0 &&
-    start > title &&
-    blocks[title].page === blocks[start].page &&
-    (blocks[start].label === "abstract" ||
-      /^(abstract\b|摘要)/i.test(blocks[start].text.trim()) ||
-      blocks.slice(title + 1, start).some((b) => email.test(b.text)));
+  // Without an abstract, only follow consecutive name, affiliation or
+  // contact lines. A later address cannot pull prose into the byline.
+  // Require the whole line to be names or an affiliation, optionally
+  // followed by a mailbox. Capitalized opening words also occur in prose.
+  const nameOrAffiliation =
+    /^\p{Lu}[\p{L}’'-]*\.?(?:,?\s+(?:of\s+)?\p{Lu}[\p{L}’'-]*\.?)+(?:\s+[^\s@]+@[^\s@]+)?$/u;
+  const contactLine =
+    /^(?:(?:contact|e-?mail):?\s+)?(?:[^\s@]+|\{[^}]+\})\s*@\S+$/i;
+  let bylineEnd = title;
+  if (title >= 0) {
+    if (
+      start > title &&
+      blocks[title].page === blocks[start].page &&
+      (blocks[start].label === "abstract" ||
+        /^(abstract\b|摘要)/i.test(blocks[start].text.trim()))
+    ) {
+      bylineEnd = start - 1;
+    } else {
+      for (let i = title + 1; i < blocks.length; i++) {
+        if (i === start || blocks[i].page !== blocks[title].page) break;
+        if (blocks[i].label !== "text") continue;
+        const line = blocks[i].text.trim();
+        if (!nameOrAffiliation.test(line) && !contactLine.test(line)) break;
+        if (email.test(line)) bylineEnd = i;
+      }
+    }
+  }
   // Large collaborations can put a numbered byline after the bibliography.
   const numberedAuthors =
     /^(?:(?:\p{Lu}\.\s*)+[\p{L}’'-]+,\s*\d+(?:,\d+)*\s+){3}/u;
@@ -103,8 +123,12 @@ export function paperExtras(blocks: PDFBlock[]) {
         ? "footnotes"
         : block.label === "text" &&
             (authorList ||
-              (byline && i > title && i < start) ||
-              email.test(block.text))
+              (i > title && i <= bylineEnd) ||
+              (title < 0 &&
+                start < 0 &&
+                block.page === 1 &&
+                contactLine.test(block.text.trim()) &&
+                email.test(block.text)))
           ? "authors"
           : block.label === "text" &&
               /^\s*doi\s*:\s*10\.\S+\s*$/i.test(block.text)
