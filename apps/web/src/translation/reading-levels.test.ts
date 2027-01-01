@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ReadingLevel } from "@neoread/api";
 import type { PDFBlock } from "@neoread/core";
 import example from "../../../server/internal/neoread/example-paper/analysis/manifest.json";
@@ -187,4 +187,112 @@ it("uses the paragraph's definition instead of isolated words in the selected se
   ];
   for (const [text, topic] of topics)
     expect(localExtract(paperSentences(text)).topic).toBe(topic);
+});
+
+describe("paper bylines without an abstract", () => {
+  const row = (id: string, text: string, label = "text", page = 1) => ({
+    ...example.blocks[2],
+    id,
+    label,
+    page,
+    text,
+  });
+  const title = row("title", "A study", "doc_title");
+  const author = row("author", "A. Chen, Lab a@lab.example.edu");
+  const heading = row("heading", "Introduction", "paragraph_title");
+  it("uses email as a byline clue without hiding paragraphs that mention an address", () => {
+    const body = row(
+      "body",
+      "We sent the test results to study@example.org for review.",
+    );
+    const later = row(
+      "later",
+      "Contact data@example.org to obtain the dataset.",
+      "text",
+      2,
+    );
+    const paper = [title, author, heading, body, later];
+    expect([...paperExtras(paper).keys()]).toEqual(["author"]);
+    expect([...levelParagraphs(paper).keys()]).toEqual(["body", "later"]);
+    expect([...levelParagraphs([title, body, heading]).keys()]).toEqual([
+      "body",
+    ]);
+    expect([...levelParagraphs([title, author, body]).keys()]).toEqual([
+      "body",
+    ]);
+    expect([...levelParagraphs([body, later]).keys()]).toEqual([
+      "body",
+      "later",
+    ]);
+  });
+
+  it.each([
+    [true, ""],
+    [false, ""],
+    [true, "."],
+    [false, "."],
+  ] as const)(
+    "keeps body emails outside the byline (heading=%s, punctuation='%s')",
+    (hasHeading, punctuation) => {
+      const findings = row("findings", "These findings are important.");
+      const results = row(
+        "results",
+        "We collected 500 samples. Participants sent all results to study@example.org" +
+          punctuation,
+      );
+      const end = hasHeading ? [heading] : [];
+      const paper = [title, author, findings, results, ...end];
+      expect
+        .soft([...paperExtras(paper)])
+        .toEqual([["author", { first: "author", kind: "authors" }]]);
+      expect
+        .soft([...levelParagraphs(paper).keys()])
+        .toEqual(["findings", "results"]);
+
+      const body = [
+        title,
+        row(
+          "p",
+          "Participants sent all results to study@example.org" + punctuation,
+        ),
+        ...end,
+      ];
+      expect.soft(paperExtras(body).size).toBe(0);
+      expect.soft([...levelParagraphs(body).keys()]).toEqual(["p"]);
+    },
+  );
+
+  it.each([
+    "In June we collected 500 samples. Participants sent all results to study@example.org",
+    "The United States study asked participants to send their responses to study@example.org",
+  ])("retains prose starting with capitalized words: %s", (text) => {
+    for (const punctuation of ["", "."]) {
+      const body = row("body", text + punctuation);
+      for (const paper of [
+        [title, author, body, heading],
+        [title, author, body],
+        [title, body, heading],
+        [title, body],
+        [body, heading],
+        [body],
+      ]) {
+        expect
+          .soft([...paperExtras(paper).keys()])
+          .toEqual(paper.includes(author) ? ["author"] : []);
+        expect.soft([...levelParagraphs(paper).keys()]).toEqual(["body"]);
+      }
+    }
+  });
+
+  it("recognizes complete name, affiliation and contact lines without an abstract", () => {
+    const paper = [
+      "A study",
+      "Alice Chen",
+      "University of Science",
+      "Contact alice@lab.example.edu",
+      "B. Jones, Research Lab bob@lab.example.edu",
+    ].map((text, i) => row(String(i), text, i ? "text" : "doc_title"));
+    expect([...paperExtras(paper).keys()]).toEqual(["1", "2", "3", "4"]);
+    expect(levelParagraphs(paper).size).toBe(0);
+  });
 });

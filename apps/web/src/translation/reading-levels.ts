@@ -33,10 +33,8 @@ export function paperSentences(text: string) {
   return parts;
 }
 
-// Metric cutoffs such as mAP@0.5 are body text, not email domains.
-const email = /@\s*[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i;
-
 export function levelParagraphs(blocks: PDFBlock[]) {
+  const extras = paperExtras(blocks);
   const paragraphs = new Map<string, ReadingLevelParagraph>();
   for (const b of blocks) {
     if (
@@ -45,7 +43,7 @@ export function levelParagraphs(blocks: PDFBlock[]) {
       isPDFPageDecoration(b) ||
       !b.text.trim() ||
       b.text.length > 12000 ||
-      email.test(b.text)
+      extras.has(b.id)
     )
       continue;
     const sentences = paperSentences(b.text);
@@ -61,12 +59,51 @@ export function paperExtras(blocks: PDFBlock[]) {
     string,
     { first: string; kind: "authors" | "footnotes" }
   >();
+  // Metric cutoffs such as mAP@0.5 are body text, not email domains.
+  const email = /@\s*[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\s*$/i;
+  const title = blocks.findIndex((b) => b.label === "doc_title");
+  const start = blocks.findIndex(
+    (b) => b.label === "abstract" || b.label === "paragraph_title",
+  );
+  // Without an abstract, only follow consecutive name, affiliation or
+  // contact lines. A later address cannot pull prose into the byline.
+  // Require the whole line to be names or an affiliation, optionally
+  // followed by a mailbox. Capitalized opening words also occur in prose.
+  const nameOrAffiliation =
+    /^\p{Lu}[\p{L}’'-]*\.?(?:,?\s+(?:of\s+)?\p{Lu}[\p{L}’'-]*\.?)+(?:\s+[^\s@]+@[^\s@]+)?$/u;
+  const contactLine =
+    /^(?:(?:contact|e-?mail):?\s+)?(?:[^\s@]+|\{[^}]+\})\s*@\S+$/i;
+  let bylineEnd = title;
+  if (title >= 0) {
+    if (
+      start > title &&
+      blocks[title].page === blocks[start].page &&
+      (blocks[start].label === "abstract" ||
+        /^(abstract\b|摘要)/i.test(blocks[start].text.trim()))
+    ) {
+      bylineEnd = start - 1;
+    } else {
+      for (let i = title + 1; i < blocks.length; i++) {
+        if (i === start || blocks[i].page !== blocks[title].page) break;
+        if (blocks[i].label !== "text") continue;
+        const line = blocks[i].text.trim();
+        if (!nameOrAffiliation.test(line) && !contactLine.test(line)) break;
+        if (email.test(line)) bylineEnd = i;
+      }
+    }
+  }
   let previous: ReturnType<typeof extras.get>;
-  for (const block of blocks) {
+  for (const [i, block] of blocks.entries()) {
     const kind =
       block.label === "footnote"
         ? "footnotes"
-        : block.label === "text" && email.test(block.text)
+        : block.label === "text" &&
+            ((i > title && i <= bylineEnd) ||
+              (title < 0 &&
+                start < 0 &&
+                block.page === 1 &&
+                contactLine.test(block.text.trim()) &&
+                email.test(block.text)))
           ? "authors"
           : undefined;
     if (!kind) {
